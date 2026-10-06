@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fake Proton Drive CLI for tests. A "remote" is a local directory tree at
-# $FAKE_REMOTE. Mirrors the 0.8.0 command surface this wrapper uses:
+# $FAKE_REMOTE. Mirrors the 0.9.0 command surface this wrapper uses:
 #   filesystem list <path> --json         one JSON object per child, name in "name"
 #   filesystem info <path> --json         200-ish JSON or exit 1 "Node not found"
 #   filesystem create-folder <parent> <name> --json

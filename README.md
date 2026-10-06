@@ -47,7 +47,7 @@ pinned CLI binary will need an update around then. Watch the
    `Illegal instruction`, use `linux/x64-baseline` (no AVX2 requirement, common
    on NAS and older server CPUs).
 2. `chmod +x proton-drive` and put it on PATH, or point `PROTON_DRIVE_BIN` at it.
-   Then run `proton-backup.sh check-cli`. The script pins CLI 0.8.0 (released
+   Then run `proton-backup.sh check-cli`. The script pins CLI 0.9.0 (released
    2026-08-13) by SHA-512 for every platform on the download page, so a silent
    upgrade fails loudly instead of running. When Proton ships a new CLI, update
    the `pinned_sha512` table at the top of the script from the index page. On a
@@ -123,7 +123,7 @@ Remote paths use the CLI's path syntax; personal storage is rooted at
 |---|---|---|
 | 0 | ok | |
 | 2 | usage | bad arguments, missing source directory |
-| 3 | CLI missing or wrong hash | not on PATH, or not the pinned 0.8.0 build |
+| 3 | CLI missing or wrong hash | not on PATH, or not the pinned 0.9.0 build |
 | 4 | session dead | `You need to login first`; run `login` again |
 | 5 | upload failed after retries | network, quota, remote folder could not be created |
 | 6 | verify mismatch | a downloaded copy differs, or a `.complete` marker is missing |
@@ -251,7 +251,7 @@ Verified by reading the SDK source, not the marketing:
 ## Tests
 
 `tests/run.sh` runs the whole script against `tests/fake-proton-drive`, a
-stand-in that mirrors the 0.8.0 command surface this wrapper uses (list, info,
+stand-in that mirrors the 0.9.0 command surface this wrapper uses (list, info,
 create-folder, upload, download, the real `You need to login first` message
 and exit code). No Proton account, no network, a few seconds:
 

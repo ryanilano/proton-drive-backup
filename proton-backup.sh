@@ -39,18 +39,18 @@ set -euo pipefail
 
 # ---------------------------------------------------------------- constants
 
-PINNED_CLI_VERSION="0.8.0"
+PINNED_CLI_VERSION="0.9.0"
 # SHA-512 per platform from https://proton.me/download/drive/cli/index.html,
-# read 2026-09-21. A silent CLI upgrade fails check-cli instead of running.
+# read 2026-10-05. 0.9.0 ships no linux-x64-baseline build, so that
+# platform is no longer pinned and check-cli refuses it. A silent CLI upgrade fails check-cli instead of running.
 pinned_sha512() {
     case "$1" in
-        darwin-arm64) echo 1483a2fa6afe7a49abdc34f66420b87e0a5d48d236f6f4a79eae7f7d76dc3a6beebedcde5e229ce5fdef42450ada41bbcc02161a64afb473bcaa4fda938c7329 ;;
-        darwin-x64)   echo 4fed939abfbab4a7a96e2aaf164d672ce3e2c6cc0717e65b18c31caa5f52ce66e3ab843ec2f3c451a3268b38291cd964632a8abf6c9c8ec37f5428973106c9dd ;;
-        linux-arm64)  echo 27a1aec1d2095fd4a1a81e1d47cd1f9fd4901bd579ffe50342d15e2e52078d6e8b2dddcf58a4a386438dc7562017778be26c1ba62399f901ae82c7430e2140a3 ;;
-        linux-x64)    echo cf61c2688c45e1055d8add6221d9471a5a5b64bf3bcdb86460f5cb18414596cc4df3cdb6627c9097c94bec32a3c9915ada3211ef2ae5be33c46ebbc996ccaa28 ;;
-        linux-x64-baseline) echo a730f9e420fef69244acb9b12aa8e0c03b8216f5d94ff2181cf3df2859a143fc2693fe201c3a00fddaff5d702c34435af72a5283dbbe1da9e038d77a107e24f3 ;;
-        linux-arm64-musl)   echo fb386cab36bc346e8bae1f3e79efdd14810de748e762a2c88f384016199ff7211304cc0ec4d220c260c67b83bbe4d3a8d4dd2a2ea0e93b9fdd25c1e42f448165 ;;
-        linux-x64-musl)     echo c76e2c000cc22c01842c05fd7122a4ffbccbe8c0938b8ac892a125cdcbea1e8d374be89916b6b2fddf7f1678105b67283f75a1f9a44f62df478be119b7dc857b ;;
+        darwin-arm64) echo 3f4125de5e41dcc7f4e0e07e8d60737aa18f35c6ecc1ba3fce47ea97b331857eefaf88e74671135af57122d4cb5439b817ec528f8df383550ac7810aeaf0217b ;;
+        darwin-x64)   echo a9fc830f38b680ef537fd92db75e1d6e345374f977efa523b145ccc7ec98570756f6ca32378d1bad6a84c9542f24ef43a63c6ec956e5dda9ca731b60b001a6e6 ;;
+        linux-arm64)  echo c8d5a6b174e57f06d05cb5483400b9963faf58e743b6b33706bb73ecff718047ffce6b439994255b94b5b226b90d2e91bef7418ec96c1c3f5d8bf39b6cd01321 ;;
+        linux-x64)    echo 3533025ba69ae112b64e3e01fbcc1ad0688136a4043f6cf6a72886967d85fdcd9ec235479c2e113171614be5225bfba93427509a05ca5aa6071d924fa7e91ca8 ;;
+        linux-arm64-musl)   echo 4b632e5e694f6d0825aaa57f39f99494aa6a46eac45e90d65daa10b2e46316046b627d3c1145cb9c7d58951735cc6e81c28cca44dda648b411315a28d04b2acf ;;
+        linux-x64-musl)     echo 8f99c3bc478ebc2948ca69c8576a48d83b3290d807ca61fac9b0f5d0a91c0d418e595232d67e2ae0173d2188963771afd4292aefafab3f64e808a61c4399d6ed ;;
         *) echo "" ;;
     esac
 }
