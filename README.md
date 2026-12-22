@@ -287,6 +287,8 @@ to finish.
   version takes its full size in Proton until you remove it. The log prints
   the `proton-drive filesystem trash` command for the copy it replaced. Keep
   the folder that `big.img.parts.current` names, and the pointer file itself.
+- **Every run reads each split file in full** to compare its content, and once
+  more after uploading it.
 - **Use a file that is not being written to.** If it changes during the upload,
   the run stops with exit 5 and the old copy stays current. For a running VM or
   database, back up a snapshot or a dump.
@@ -296,19 +298,25 @@ to finish.
 
 ### Restore a split file
 
-First see which folder is current. If there is no `big.img.parts.current`, it is
-`big.img.parts`.
+First see which folder is current:
 
 ```bash
 proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts.current ./restore
-cat ./restore/big.img.parts.current      # the "folder" line names the folder
-proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts ./restore
-proton-backup.sh restore-parts ./restore/big.img.parts ./big.img
+folder="$(awk -F'\t' '$1=="folder"{print $2}' ./restore/big.img.parts.current)"
+```
+
+If the CLI says `Node not found`, the file never changed since its first upload;
+use `folder=big.img.parts`. Then:
+
+```bash
+proton-drive filesystem download "/my-files/backups/exports/exports/$folder" ./restore
+proton-backup.sh restore-parts "./restore/$folder" ./big.img
 ```
 
 `restore-parts` writes to a temporary file beside the target and moves it into
 place only after every checksum matches, so a damaged download never replaces a
-file you already have. It needs free space for the whole file. By hand, without
+file you already have. It needs free space for the whole file, and the
+result has default permissions. By hand, without
 encryption (in a `big.img.v-….parts` folder the files start with `big.img.v-…`):
 
 ```bash

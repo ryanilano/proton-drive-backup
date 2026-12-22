@@ -151,12 +151,14 @@ check "last shows the runs" 4 "$("$SCRIPT" last 2>/dev/null | wc -l | tr -d ' ')
 check "human_size units" "1.50 GB|480.0 MB|12 KB|7 B" "$(bash -c 'source <(sed -n "/^human_size()/,/^}/p" "'"$SCRIPT"'"); printf "%s|%s|%s|%s" "$(human_size 1500000000)" "$(human_size 480000000)" "$(human_size 12000)" "$(human_size 7)"')"
 
 echo "11. a split file whose content changed"
-# Fails (exit 1) every call whose arguments match FAKE_DIE_ON; appends to the
-# file FAKE_TOUCH when the last part goes up, like a disk image still in use.
+# Fails (exit 1) every call whose arguments match FAKE_DIE_ON; rewrites the
+# start of the file FAKE_TOUCH when the last part goes up, keeping its size and
+# time, like a disk image still in use.
 cat > "$W/dying-cli" <<EOS
 #!/usr/bin/env bash
 if [ -n "\${FAKE_DIE_ON:-}" ] && [[ "\$*" == *\$FAKE_DIE_ON* ]]; then echo "Error: simulated failure"; exit 1; fi
-if [ -n "\${FAKE_TOUCH:-}" ] && [[ "\$*" == *part-0003* ]]; then printf x >> "\$FAKE_TOUCH"; fi
+if [ -n "\${FAKE_TOUCH:-}" ] && [[ "\$*" == *part-0003* ]]; then
+  touch -r "\$FAKE_TOUCH" "$W/stamp"; printf changed | dd of="\$FAKE_TOUCH" conv=notrunc 2>/dev/null; touch -r "$W/stamp" "\$FAKE_TOUCH"; fi
 exec "$HERE/fake-proton-drive" "\$@"
 EOS
 chmod +x "$W/dying-cli"
@@ -178,6 +180,7 @@ new_content; cp "$W/big/vm.img" "$W/C"
 FAKE_DIE_ON=part-0002 up >/dev/null; check "dying halfway through a replacement exits 5" 5 $?
 check "after dying halfway the current copy restores the previous content" 0 "$(restores_as "$(current_dir)" "$W/B")"
 "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote does not fail on an unfinished replacement" 0 $?
+FAKE_DIE_ON="filesystem info" PROTON_DRIVE_BIN="$W/dying-cli" "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote counts an unreadable folder as a failure, exits 6" 6 $?
 FAKE_DIE_ON="filesystem upload*parts.current" up >/dev/null; check "dying before the switch exits 5" 5 $?
 check "before the switch the current copy is still the previous one" 0 "$(restores_as "$(current_dir)" "$W/B")"
 : > "$FAKE_CALLS"; up >/dev/null; check "the next run finishes the switch and exits 0" 0 $?

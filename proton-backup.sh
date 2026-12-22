@@ -103,11 +103,6 @@ size_of() {
     stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
 }
 
-# Size and modification time, to notice a file changing while it uploads.
-stamp_of() {
-    stat -c '%s %Y' "$1" 2>/dev/null || stat -f '%z %m' "$1"
-}
-
 free_bytes_in() {
     # POSIX df -P prints 1024-byte blocks in column 4.
     df -P "$1" | awk 'NR==2 {print $4 * 1024}'
@@ -271,7 +266,7 @@ remote_present() {
     is_auth_error "$out" && die "$EXIT_AUTH" "session died while checking $path"
     [ "$rc" -eq 0 ] && return 0
     grep -qi 'node not found' <<< "$out" && return 1
-    die "$EXIT_UPLOAD" "cannot tell whether $path exists, so nothing was changed there: $out"
+    die "$EXIT_UPLOAD" "cannot tell whether $path exists: $out"
 }
 
 # Download one small remote file into a local directory, or stop the run.
@@ -548,8 +543,7 @@ upload_file_as_parts() {
 
     # What this content looks like when finished. Compared with what is
     # already remote, then uploaded first so a restore knows what to expect.
-    local before manifest="$staging/${base}.manifest" work="$staging/.remote-state"
-    before="$(stamp_of "$file")"
+    local manifest="$staging/${base}.manifest" work="$staging/.remote-state"
     sha_whole="$(sha256_of "$file")"
     {
         printf 'file\t%s\n' "$base"
@@ -653,9 +647,11 @@ upload_file_as_parts() {
     upload_with_retries "$partsums" "$parts_remote" "$retries" || die "$EXIT_UPLOAD" "part checksum upload failed for $base"
     rm -f "$partsums"
 
-    # A file that moved under us gave parts from different moments; calling
+    # A file that changed under us gave parts from different moments; calling
     # that complete would replace a good copy with one that cannot restore.
-    [ "$(stamp_of "$file")" = "$before" ] || die "$EXIT_UPLOAD" "$base changed while it was uploading, so this copy is not marked complete. Run again when the file is not in use, or back up a snapshot."
+    # Hash again: size and time alone can miss a rewrite in place.
+    log "Checking that $base did not change while it was uploading"
+    { [ "$(size_of "$file")" = "$size" ] && [ "$(sha256_of "$file")" = "$sha_whole" ]; } || die "$EXIT_UPLOAD" "$base changed while it was uploading, so this copy is not marked complete. Run again when the file is not in use, or back up a snapshot."
 
     local complete="$staging/$target.complete"
     printf 'sha256\t%s\ncompleted\t%s\n' "$sha_whole" "$(now_utc)" > "$complete"
@@ -762,7 +758,7 @@ cmd_verify() {
 # remote copy with its own recorded sums and never reads the local file.
 cmd_verify_remote() {
     [ $# -eq 1 ] || usage_die "usage: proton-backup.sh verify-remote <remote-parent-path>"
-    local parent="${1%/}" out names failures=0 checked=0 stem file current
+    local parent="${1%/}" out names failures=0 checked=0 stem file current rc
     require_bin
     require_session
     VERIFY_WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/proton-verify.XXXXXX")"
@@ -788,9 +784,17 @@ cmd_verify_remote() {
         stem="${n%.parts}"; file="$stem"
         [[ "$stem" =~ ^(.+)\.v-[0-9a-f]{12}$ ]] && file="${BASH_REMATCH[1]}"
         current="$(current_folder "$parent" "$file" "$names")" || { failures=$((failures + 1)); continue; }
-        if [ "$n" != "$current" ] && ! remote_present "$parent/$n/$stem.complete"; then
-            log "verify-remote: $parent/$n is an unfinished upload, not checked; the copy to restore is $current"
-            continue
+        if [ "$n" != "$current" ]; then
+            # In a subshell, so one unreadable folder counts as a failure and
+            # the rest are still checked.
+            rc=0; (remote_present "$parent/$n/$stem.complete") || rc=$?
+            if [ "$rc" -eq 1 ]; then
+                log "verify-remote: $parent/$n is an unfinished upload, not checked; the copy to restore is $current"
+                continue
+            elif [ "$rc" -ne 0 ]; then
+                failures=$((failures + 1))
+                continue
+            fi
         fi
         checked=$((checked + 1))
         verify_one_parts_folder "$parent/$n" || failures=$((failures + 1))
