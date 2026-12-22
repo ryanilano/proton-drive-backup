@@ -57,7 +57,10 @@ Files under the split size, and runs with `--split-gb 0`, were not affected.
   ```
 
 - **What to do.** Update the script and run your usual `upload` once. It
-  compares every split file by content and uploads the ones that differ. Until
+  compares every split file by content and uploads the ones that differ. It
+  also uploads again any file whose remote copy has no `.complete` marker with
+  a sha256, as the very first version left them. The old copies stay, so make
+  sure your plan has room for both. Until
   that run finishes with OK, do not delete the local files: the remote copy may
   be an old one.
 

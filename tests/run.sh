@@ -156,7 +156,7 @@ echo "11. a split file whose content changed"
 # time, like a disk image still in use.
 cat > "$W/dying-cli" <<EOS
 #!/usr/bin/env bash
-if [ -n "\${FAKE_DIE_ON:-}" ] && [[ "\$*" == *\$FAKE_DIE_ON* ]]; then echo "Error: simulated failure"; exit 1; fi
+if [ -n "\${FAKE_DIE_ON:-}" ] && [[ "\$*" == *\$FAKE_DIE_ON* ]]; then echo "\${FAKE_DIE_MSG:-Error: simulated failure}"; exit 1; fi
 if [ -n "\${FAKE_TOUCH:-}" ] && [[ "\$*" == *part-0003* ]]; then
   touch -r "\$FAKE_TOUCH" "$W/stamp"; printf changed | dd of="\$FAKE_TOUCH" conv=notrunc 2>/dev/null; touch -r "$W/stamp" "\$FAKE_TOUCH"; fi
 exec "$HERE/fake-proton-drive" "\$@"
@@ -187,10 +187,21 @@ FAKE_DIE_ON=part-0002 up >/dev/null; check "dying halfway through a replacement 
 check "after dying halfway the current copy restores the previous content" 0 "$(restores_as "$(current_dir)" "$W/B")"
 "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote does not fail on an unfinished replacement" 0 $?
 FAKE_DIE_ON="filesystem info" PROTON_DRIVE_BIN="$W/dying-cli" "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote counts an unreadable folder as a failure, exits 6" 6 $?
+FAKE_DIE_ON="filesystem info" FAKE_DIE_MSG="You need to login first" PROTON_DRIVE_BIN="$W/dying-cli" "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote exits 4 when the session dies" 4 $?
+FAKE_DIE_ON="filesystem download" FAKE_DIE_MSG="You need to login first" up >/dev/null; check "upload exits 4 when the session dies reading the remote" 4 $?
+mv "$C/vm.img.parts.current" "$C/vm.img.parts" "$W/"; mkdir -p "$W/hold"
+for d in "$C"/vm.img.v-*; do [ -f "$d/$(basename "$d" .parts).complete" ] && mv "$d" "$W/hold/"; done
+cp -R "$W/alone/vm.img.parts" "$C/other.img.parts"; for f in "$C"/other.img.parts/*; do mv "$f" "${f/vm.img/other.img}"; done
+sed -i.bak 's/vm\.img/other.img/' "$C/other.img.parts/other.img.parts.sha256"; rm -f "$C"/other.img.parts/*.bak
+"$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote exits 6 when a file has only an unfinished copy" 6 $?
+rm -rf "$C/other.img.parts"; mv "$W/vm.img.parts.current" "$W/vm.img.parts" "$W"/hold/* "$C/"
 FAKE_DIE_ON="filesystem upload*parts.current" up >/dev/null; check "dying before the switch exits 5" 5 $?
 check "before the switch the current copy is still the previous one" 0 "$(restores_as "$(current_dir)" "$W/B")"
+# The plain folder is gone too, as if trashed after the last switch.
+mv "$C/vm.img.parts" "$W/trashed"
 : > "$FAKE_CALLS"; up >/dev/null; check "the next run finishes the switch and exits 0" 0 $?
 check "finishing the switch uploads no parts again" 0 "$(grep -c 'upload.*part-' "$FAKE_CALLS" || true)"
+rm -rf "$C/vm.img.parts"; mv "$W/trashed" "$C/vm.img.parts"
 check "the current copy restores the newest content" 0 "$(restores_as "$(current_dir)" "$W/C")"
 cp "$W/A" "$W/big/vm.img"; up >/dev/null
 check "going back to the first content makes that copy current" 0 "$(restores_as "$(current_dir)" "$W/A")"

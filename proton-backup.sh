@@ -271,9 +271,12 @@ remote_present() {
 
 # Download one small remote file into a local directory, or stop the run.
 fetch_remote() {
+    local out rc=0
     rm -f "$2/$(basename "$1")"
-    cli filesystem download "$1" "$2" --json >/dev/null \
-        || die "$EXIT_UPLOAD" "cannot read $1, so nothing was changed there"
+    out="$(cli filesystem download "$1" "$2" --json)" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    is_auth_error "$out" && die "$EXIT_AUTH" "session died while reading $1"
+    die "$EXIT_UPLOAD" "cannot read $1, so nothing was changed there: $out"
 }
 
 # Value of a key in a tab-separated manifest, marker or pointer file.
@@ -568,7 +571,8 @@ upload_file_as_parts() {
 
     # Candidate folders: the current one (only to skip), the plain one, and
     # one named after this manifest. A folder that holds, or may hold, other
-    # content is never written to.
+    # content is never written to. All are looked at before uploading, since a
+    # later one may already hold this content.
     local stem target="" key tried=""
     key="$(sha256_of "$manifest" | cut -c1-12)"
     for stem in "${current%.parts}" "$base" "${base}.v-$key"; do
@@ -588,7 +592,7 @@ upload_file_as_parts() {
                 return 0 ;;
             free)
                 # A pointer to an unfinished copy is not ours to write into.
-                if [ "$stem" = "$base" ] || [ "$stem" = "${base}.v-$key" ]; then target="$stem"; break; fi ;;
+                if [ "$stem" = "$base" ] || [ "$stem" = "${base}.v-$key" ]; then target="${target:-$stem}"; fi ;;
             other)
                 log "$stem.parts holds different content, or its marker cannot prove what it holds; leaving it as it is" ;;
         esac
@@ -780,17 +784,20 @@ cmd_verify_remote() {
             *) continue ;;
         esac
         # An unfinished copy that is not the current one is a replacement that
-        # died or was overtaken. Nothing restores from it, so it is no failure.
+        # died or was overtaken. Nothing restores from it, so it is no failure
+        # as long as the current one is there.
         stem="${n%.parts}"; file="$stem"
         [[ "$stem" =~ ^(.+)\.v-[0-9a-f]{12}$ ]] && file="${BASH_REMATCH[1]}"
         current="$(current_folder "$parent" "$file" "$names")" || { failures=$((failures + 1)); continue; }
-        if [ "$n" != "$current" ]; then
+        if [ "$n" != "$current" ] && grep -Fxq -- "$current" <<< "$names"; then
             # In a subshell, so one unreadable folder counts as a failure and
             # the rest are still checked.
             rc=0; (remote_present "$parent/$n/$stem.complete") || rc=$?
             if [ "$rc" -eq 1 ]; then
                 log "verify-remote: $parent/$n is an unfinished upload, not checked; the copy to restore is $current"
                 continue
+            elif [ "$rc" -eq "$EXIT_AUTH" ]; then
+                exit "$EXIT_AUTH"
             elif [ "$rc" -ne 0 ]; then
                 failures=$((failures + 1))
                 continue
