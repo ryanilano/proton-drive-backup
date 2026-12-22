@@ -39,19 +39,42 @@ This does not endanger stored data (web access keeps working), but this tool's
 pinned CLI binary will need an update around then. Watch the
 [SDK repo](https://github.com/ProtonDriveApps/sdk) changelog.
 
+### If you used an earlier version with files over the split size
+
+Earlier versions skipped a split file (over 8 GB by default) whenever its
+`<name>.complete` marker existed, even if the file had changed since. The run
+said OK, `verify-remote` passed, and a restore gave back the old content.
+Files under the split size, and runs with `--split-gb 0`, were not affected.
+
+- **Are you affected?** Yes, if a file over the split size changed after its
+  first finished upload. To check one, download its manifest and compare the
+  `sha256` line with the file on your disk:
+
+  ```bash
+  proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts/big.img.manifest .
+  grep sha256 big.img.manifest
+  sha256sum /srv/exports/big.img      # or: shasum -a 256
+  ```
+
+- **What to do.** Update the script and run your usual `upload` once. It
+  compares every split file by content and uploads the ones that differ. Until
+  that run finishes with OK, do not delete the local files: the remote copy may
+  be an old one.
+
 ## Install (Linux headless, or macOS)
 
 1. Download the CLI binary from
    [proton.me/download/drive/cli](https://proton.me/download/drive/cli/index.html).
-   On Linux x64 pick `linux/x64`; if it crashes at startup with
-   `Illegal instruction`, use `linux/x64-baseline` (no AVX2 requirement, common
-   on NAS and older server CPUs).
+   On Linux x64 pick `linux/x64`. It needs a CPU with AVX2; without it the CLI
+   crashes at startup with `Illegal instruction`. CLI 0.9.0 has no
+   `linux/x64-baseline` build for such CPUs, so the pinned CLI
+   cannot run there.
 2. `chmod +x proton-drive` and put it on PATH, or point `PROTON_DRIVE_BIN` at it.
    Then run `proton-backup.sh check-cli`. The script pins CLI 0.9.0 (released
-   2026-08-13) by SHA-512 for every platform on the download page, so a silent
+   2026-10-05) by SHA-512 for its macOS and Linux builds, so a silent
    upgrade fails loudly instead of running. When Proton ships a new CLI, update
    the `pinned_sha512` table at the top of the script from the index page. On a
-   `linux-x64-baseline` or musl build set `PROTON_CLI_PLATFORM` to match.
+   musl build set `PROTON_CLI_PLATFORM` to match.
    The script itself needs only POSIX tools plus bash: it works with GNU
    coreutils or BSD (`sha256sum` or `shasum`, `stat -c` or `stat -f`, plain `dd`).
 3. Pick a credential store. The CLI default is the OS keychain via libsecret,
@@ -110,7 +133,9 @@ re-login only when it expires or after `proton-drive auth logout`.
 ./proton-backup.sh restore-parts ./restore/big.img.parts ./big.img --age-identity ~/.config/age/backup.txt
 
 # Integrity check of what is already remote: download each split file's
-# manifest and parts one at a time, hash, compare, delete.
+# manifest and parts one at a time, hash, compare, delete the download. This
+# checks the remote copy against its own recorded checksums, not against your
+# local file, so it cannot tell you whether the backup is up to date.
 ./proton-backup.sh verify-remote /my-files/backups/exports/exports
 ```
 
@@ -125,9 +150,10 @@ Remote paths use the CLI's path syntax; personal storage is rooted at
 | 2 | usage | bad arguments, missing source directory |
 | 3 | CLI missing or wrong hash | not on PATH, or not the pinned 0.9.0 build |
 | 4 | session dead | `You need to login first`; run `login` again |
-| 5 | upload failed after retries | network, quota, remote folder could not be created |
+| 5 | upload failed after retries | network, quota, remote folder could not be created or read, a split file changed while uploading |
 | 6 | verify mismatch | a downloaded copy differs, or a `.complete` marker is missing |
 | 7 | staging disk full | less than one part plus 64 MiB free in `--staging` |
+| 8 | nothing checked | `verify-remote` found no finished `.parts` folder directly in that path |
 
 A systemd unit can branch on these with `OnFailure`. Every `die` names the
 code, so the last log line says which one it was.
@@ -165,7 +191,8 @@ Three files, side by side, default `~/.local/state/proton-backup/` or
 
 Conflict behavior on re-upload: a file whose content already exists remotely is
 skipped automatically (SHA1 match, done server-side); a file whose content
-changed becomes a new revision of the existing file; folders merge.
+changed becomes a new revision of the existing file; folders merge. Split
+files work differently, see "When a split file changes".
 
 ### What changed from the first version
 
@@ -176,8 +203,10 @@ changed becomes a new revision of the existing file; folders merge.
   during a run (the CLI's `You need to login first` exits 4 at once instead
   of eight blind retries).
 - Splitting is the default for anything over 8 GB, not an opt-in.
-- Each split file ends with a `<name>.complete` marker. A re-run sees the
-  marker and skips the file without re-hashing 50 GB.
+- Each split file ends with a `<name>.complete` marker. A re-run hashes the
+  local file and skips it only when a finished remote copy records the same
+  size, sha256 and encryption. A marker that cannot prove that is not trusted,
+  and the file is uploaded again.
 - Each split file gets `<name>.parts.sha256`, one line per part, so
   `verify-remote` can check every part without a local copy.
 - Staging free space is checked before each part is extracted (exit 7).
@@ -204,7 +233,8 @@ encrypted one by one so staging still needs only one part of disk.
 - **Verify still works without the key.** `verify-remote` hashes the
   ciphertext parts against `<name>.parts.sha256`, which was written from the
   ciphertext, so a scheduled integrity check needs no secret on the box.
-- **Restore.** Download the `<name>.parts` folder, then
+- **Restore.** Download the current `.parts` folder (see "Restore a split
+  file"), then
   `proton-backup.sh restore-parts <dir> <out> --age-identity backup.txt`. It
   checks every part's hash, decrypts, joins in order, and checks the whole
   file against the manifest. For an unsplit file, `age -d -i backup.txt
@@ -214,6 +244,9 @@ encrypted one by one so staging still needs only one part of disk.
 - **Cost.** One pass of age per file or part, streamed. With encryption on,
   every file passes through staging even when it is under the split size,
   so the tree upload shortcut is not used.
+- **Every run uploads everything again.** age output differs each time, even
+  for an unchanged file, so Proton cannot recognise it and each run stores a new
+  revision. The exception is a split file whose finished copy already matches.
 
 The manifest records `encryption	age` and the recipient, so a restore years
 later knows which key to look for.
@@ -226,7 +259,8 @@ Verified by reading the SDK source, not the marketing:
   each block retries up to 3 times and refreshes expired upload tokens. A
   dropped connection does not restart the file.
 - **Across a killed run:** re-running the same command is the resume. Files
-  already uploaded are skipped by SHA1. A file that was mid-upload when the
+  already uploaded are skipped by SHA1 (not with age encryption, see above). A
+  file that was mid-upload when the
   process died restarts from byte 0; the SDK deletes its own abandoned draft
   rather than resuming it. Block-level cross-run resume does not exist in the
   SDK today.
@@ -234,19 +268,55 @@ Verified by reading the SDK source, not the marketing:
   a time with `dd` (staging needs only one part of free disk, default
   `/tmp/proton-backup-staging`, override with `--staging`), uploaded to a
   remote folder named `<file>.parts/` alongside a manifest, and a killed run
-  loses at most one part. Restore:
+  loses at most one part. With age encryption the parts of an unfinished file
+  are uploaded again from the first.
 
   The remote folder holds `big.img.manifest` (first), the parts, then
   `big.img.parts.sha256` and `big.img.complete` (last). If `.complete` is
-  missing the upload did not finish. Restore:
+  missing the upload did not finish.
 
-  ```bash
-  proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts ./restore
-  cd ./restore/big.img.parts
-  sha256sum -c big.img.parts.sha256      # or: shasum -a 256 -c
-  cat big.img.part-* > ../big.img
-  sha256sum ../big.img   # compare against the sha256 line in big.img.manifest
-  ```
+### When a split file changes
+
+The new content goes to a new folder beside the old one, named
+`big.img.v-<12 characters>.parts`. Only when it is complete does a small file,
+`big.img.parts.current`, switch to name it. If the run dies before that, the
+old copy is still whole and still the current one; run the same command again
+to finish.
+
+- **Old copies stay.** The script never deletes remote data, so each changed
+  version takes its full size in Proton until you remove it. The log prints
+  the `proton-drive filesystem trash` command for the copy it replaced. Keep
+  the folder that `big.img.parts.current` names, and the pointer file itself.
+- **Use a file that is not being written to.** If it changes during the upload,
+  the run stops with exit 5 and the old copy stays current. For a running VM or
+  database, back up a snapshot or a dump.
+- **Crossing the split size.** A file that grows past the split size, or shrinks
+  below it, is stored under its other form (`big.img` or `big.img.parts`) and
+  the earlier form stays. Check the dates before you restore.
+
+### Restore a split file
+
+First see which folder is current. If there is no `big.img.parts.current`, it is
+`big.img.parts`.
+
+```bash
+proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts.current ./restore
+cat ./restore/big.img.parts.current      # the "folder" line names the folder
+proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts ./restore
+proton-backup.sh restore-parts ./restore/big.img.parts ./big.img
+```
+
+`restore-parts` writes to a temporary file beside the target and moves it into
+place only after every checksum matches, so a damaged download never replaces a
+file you already have. It needs free space for the whole file. By hand, without
+encryption (in a `big.img.v-….parts` folder the files start with `big.img.v-…`):
+
+```bash
+cd ./restore/big.img.parts
+sha256sum -c big.img.parts.sha256      # or: shasum -a 256 -c
+cat big.img.part-* > ../big.img
+sha256sum ../big.img   # compare against the sha256 line in big.img.manifest
+```
 
 ## Tests
 
@@ -260,8 +330,9 @@ bash tests/run.sh
 ```
 
 It covers every exit code, dry-run making no calls, plain and split uploads,
-manifest and per-part sums and the `.complete` marker, kill-and-resume via the
-marker, `verify` and `verify-remote` catching a flipped byte, and the CLI hash
+manifest and per-part sums and the `.complete` marker, a split file that
+changes, dies halfway through its replacement, or has an old marker,
+`restore-parts` keeping an existing file on failure, `verify` and `verify-remote` catching a flipped byte, and the CLI hash
 pin, the readable summary and plan lines, and, when `age` is installed, the
 whole encrypted path: ciphertext-only
 uploads, `verify-remote` on ciphertext, `restore-parts` with the right and
