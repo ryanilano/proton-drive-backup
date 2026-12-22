@@ -150,6 +150,85 @@ check "failed run still writes a FAILED summary line" 1 "$(printf '%s' "$out" | 
 check "last shows the runs" 4 "$("$SCRIPT" last 2>/dev/null | wc -l | tr -d ' ')"
 check "human_size units" "1.50 GB|480.0 MB|12 KB|7 B" "$(bash -c 'source <(sed -n "/^human_size()/,/^}/p" "'"$SCRIPT"'"); printf "%s|%s|%s|%s" "$(human_size 1500000000)" "$(human_size 480000000)" "$(human_size 12000)" "$(human_size 7)"')"
 
+echo "11. a split file whose content changed"
+# Fails (exit 1) every call whose arguments match FAKE_DIE_ON; rewrites the
+# start of the file FAKE_TOUCH when the last part goes up, keeping its size and
+# time, like a disk image still in use.
+cat > "$W/dying-cli" <<EOS
+#!/usr/bin/env bash
+if [ -n "\${FAKE_DIE_ON:-}" ] && [[ "\$*" == *\$FAKE_DIE_ON* ]]; then echo "\${FAKE_DIE_MSG:-Error: simulated failure}"; exit 1; fi
+if [ -n "\${FAKE_TOUCH:-}" ] && [[ "\$*" == *part-0003* ]]; then
+  touch -r "\$FAKE_TOUCH" "$W/stamp"; printf changed | dd of="\$FAKE_TOUCH" conv=notrunc 2>/dev/null; touch -r "$W/stamp" "\$FAKE_TOUCH"; fi
+exec "$HERE/fake-proton-drive" "\$@"
+EOS
+chmod +x "$W/dying-cli"
+up() { PROTON_DRIVE_BIN="$W/dying-cli" PB_TEST_PART_MIB=1 "$SCRIPT" upload "$W/big" /my-files/c --split-gb 1 --retries 1 2>&1; }
+new_content() { head -c $((3*1048576+5)) /dev/urandom > "$W/big/vm.img"; }
+C="$FAKE_REMOTE/my-files/c/big"
+# Restores whatever the remote says is current and compares it with $1.
+current_dir() { local d=vm.img.parts; [ -f "$C/vm.img.parts.current" ] && d="$(sed -n 's/^folder	//p' "$C/vm.img.parts.current")"; printf '%s/%s' "$C" "$d"; }
+restores_as() { rm -f "$W/r.img"; "$SCRIPT" restore-parts "$1" "$W/r.img" ${3:-} >/dev/null 2>&1; cmp -s "$2" "$W/r.img"; echo $?; }
+reset_remote; mkdir -p "$W/big"
+new_content; cp "$W/big/vm.img" "$W/A"; up >/dev/null; check "first upload exits 0" 0 $?
+new_content; cp "$W/big/vm.img" "$W/B"; out="$(up)"; check "re-run with changed content exits 0" 0 $?
+check "changed content is uploaded, not skipped" 0 "$(printf '%s' "$out" | grep -c '1 skipped' || true)"
+check "the current copy restores the new content" 0 "$(restores_as "$(current_dir)" "$W/B")"
+out="$("$SCRIPT" restore-parts "$C/vm.img.parts" "$W/old.img" 2>&1)"; check "restore-parts refuses a copy the pointer does not name, exits 6" 6 $?
+check "the refusal names the current folder" 1 "$(printf '%s' "$out" | grep -c "$(basename "$(current_dir)")")"
+check "the refusal writes no file" 0 "$([ -e "$W/old.img" ] && echo 1 || echo 0)"
+check "--older-copy restores the old content" 0 "$(restores_as "$C/vm.img.parts" "$W/A" --older-copy)"
+mkdir -p "$W/alone"; cp -R "$C/vm.img.parts" "$W/alone/"
+out="$("$SCRIPT" restore-parts "$W/alone/vm.img.parts" "$W/alone.img" 2>&1)"; check "restore-parts without the pointer file exits 0" 0 $?
+check "and says once that it may be older, naming the file to check" 1 "$(printf '%s' "$out" | grep -c 'may be an older version.*vm.img.parts.current')"
+: > "$FAKE_CALLS"; up >/dev/null; check "unchanged content is skipped (no part uploads)" 0 "$(grep -c 'upload.*part-' "$FAKE_CALLS" || true)"
+
+new_content; cp "$W/big/vm.img" "$W/C"
+FAKE_DIE_ON=part-0002 up >/dev/null; check "dying halfway through a replacement exits 5" 5 $?
+check "after dying halfway the current copy restores the previous content" 0 "$(restores_as "$(current_dir)" "$W/B")"
+"$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote does not fail on an unfinished replacement" 0 $?
+FAKE_DIE_ON="filesystem info" PROTON_DRIVE_BIN="$W/dying-cli" "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote counts an unreadable folder as a failure, exits 6" 6 $?
+FAKE_DIE_ON="filesystem info" FAKE_DIE_MSG="You need to login first" PROTON_DRIVE_BIN="$W/dying-cli" "$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote exits 4 when the session dies" 4 $?
+FAKE_DIE_ON="filesystem download" FAKE_DIE_MSG="You need to login first" up >/dev/null; check "upload exits 4 when the session dies reading the remote" 4 $?
+mv "$C/vm.img.parts.current" "$C/vm.img.parts" "$W/"; mkdir -p "$W/hold"
+for d in "$C"/vm.img.v-*; do [ -f "$d/$(basename "$d" .parts).complete" ] && mv "$d" "$W/hold/"; done
+cp -R "$W/alone/vm.img.parts" "$C/other.img.parts"; for f in "$C"/other.img.parts/*; do mv "$f" "${f/vm.img/other.img}"; done
+sed -i.bak 's/vm\.img/other.img/' "$C/other.img.parts/other.img.parts.sha256"; rm -f "$C"/other.img.parts/*.bak
+"$SCRIPT" verify-remote /my-files/c/big >/dev/null 2>&1; check "verify-remote exits 6 when a file has only an unfinished copy" 6 $?
+rm -rf "$C/other.img.parts"; mv "$W/vm.img.parts.current" "$W/vm.img.parts" "$W"/hold/* "$C/"
+FAKE_DIE_ON="filesystem upload*parts.current" up >/dev/null; check "dying before the switch exits 5" 5 $?
+check "before the switch the current copy is still the previous one" 0 "$(restores_as "$(current_dir)" "$W/B")"
+# The plain folder is gone too, as if trashed after the last switch.
+mv "$C/vm.img.parts" "$W/trashed"
+: > "$FAKE_CALLS"; up >/dev/null; check "the next run finishes the switch and exits 0" 0 $?
+check "finishing the switch uploads no parts again" 0 "$(grep -c 'upload.*part-' "$FAKE_CALLS" || true)"
+rm -rf "$C/vm.img.parts"; mv "$W/trashed" "$C/vm.img.parts"
+check "the current copy restores the newest content" 0 "$(restores_as "$(current_dir)" "$W/C")"
+cp "$W/A" "$W/big/vm.img"; up >/dev/null
+check "going back to the first content makes that copy current" 0 "$(restores_as "$(current_dir)" "$W/A")"
+
+new_content; FAKE_TOUCH="$W/big/vm.img" up >/dev/null; check "a file that changes during its upload exits 5" 5 $?
+check "and the current copy is untouched" 0 "$(restores_as "$(current_dir)" "$W/A")"
+: > "$FAKE_CALLS"; FAKE_DIE_ON="filesystem info" up >/dev/null; check "unreadable remote state exits 5" 5 $?
+check "unreadable remote state uploads nothing" 0 "$(grep -c 'filesystem upload' "$FAKE_CALLS" || true)"
+
+echo "12. an old .complete marker that cannot prove its content"
+reset_remote; cp "$W/A" "$W/big/vm.img"; up >/dev/null
+printf 'completed\t2026-09-03T00:00:00Z\n' > "$C/vm.img.parts/vm.img.complete"
+out="$(up)"; check "old marker run exits 0" 0 $?
+check "old marker is not trusted: the file is uploaded" 1 "$(printf '%s' "$out" | grep -c '^OK: 1 file(s)')"
+check "old marker: the current copy restores the local content" 0 "$(restores_as "$(current_dir)" "$W/A")"
+check "old marker: the old folder is left as it was" 1 "$(grep -c completed "$C/vm.img.parts/vm.img.complete")"
+
+echo "13. restore-parts keeps an existing file on failure; verify-remote with nothing to check"
+D="$(current_dir)"; cp "$W/A" "$W/existing"
+rm -f "$D"/*.part-0002
+"$SCRIPT" restore-parts "$D" "$W/existing" >/dev/null 2>&1; check "restore-parts with a missing part exits 6" 6 $?
+check "the existing file is untouched" 0 "$(cmp -s "$W/A" "$W/existing"; echo $?)"
+check "no partial file is left behind" 0 "$(find "$W" -maxdepth 1 -name 'existing.partial*' | wc -l | tr -d ' ')"
+reset_remote; "$SCRIPT" upload "$W/src" /my-files/plain --split-gb 0 >/dev/null 2>&1
+out="$("$SCRIPT" verify-remote /my-files/plain/src 2>&1)"; check "verify-remote with no .parts folder exits 8" 8 $?
+check "and says nothing was checked" 1 "$(printf '%s' "$out" | grep -c 'NOTHING CHECKED')"
+
 echo
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

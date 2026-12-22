@@ -12,7 +12,7 @@
 #                    [--age-recipient age1...]
 #   proton-backup.sh verify <local-file> <remote-parent-path> [--age-recipient R --age-identity FILE]
 #   proton-backup.sh verify-remote <remote-parent-path>
-#   proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE]
+#   proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE] [--older-copy]
 #   proton-backup.sh last [N]                 show the last N run summaries (default 10)
 #
 # Zero trust: with --age-recipient (or PROTON_BACKUP_AGE_RECIPIENT) every file
@@ -24,6 +24,7 @@
 # Exit codes:
 #   0 ok   2 usage   3 CLI binary missing or wrong hash   4 auth or session dead
 #   5 upload failed after retries   6 verify mismatch   7 staging disk full
+#   8 verify-remote found nothing to check
 #
 # Remote paths use Proton Drive CLI path syntax, e.g. /my-files/backups/host
 #
@@ -32,30 +33,32 @@
 #   - Across a killed run, re-running skips files already uploaded with
 #     identical content (SHA1 match). A file that was mid-upload restarts
 #     from byte 0. Files over --split-gb (default 8) upload as parts so a
-#     kill loses at most one part, and a finished file carries a .complete
-#     marker so a re-run skips it without re-hashing.
+#     kill loses at most one part. A re-run hashes the local file and skips
+#     it only when a finished remote copy records the same content. Changed
+#     content goes to a new folder; <name>.parts.current names the folder to
+#     restore, and moves only once the new copy is complete.
 
 set -euo pipefail
 
 # ---------------------------------------------------------------- constants
 
-PINNED_CLI_VERSION="0.8.0"
+PINNED_CLI_VERSION="0.9.0"
 # SHA-512 per platform from https://proton.me/download/drive/cli/index.html,
-# read 2026-09-21. A silent CLI upgrade fails check-cli instead of running.
+# read 2026-10-05. 0.9.0 ships no linux-x64-baseline build, so that
+# platform is no longer pinned and check-cli refuses it. A silent CLI upgrade fails check-cli instead of running.
 pinned_sha512() {
     case "$1" in
-        darwin-arm64) echo 1483a2fa6afe7a49abdc34f66420b87e0a5d48d236f6f4a79eae7f7d76dc3a6beebedcde5e229ce5fdef42450ada41bbcc02161a64afb473bcaa4fda938c7329 ;;
-        darwin-x64)   echo 4fed939abfbab4a7a96e2aaf164d672ce3e2c6cc0717e65b18c31caa5f52ce66e3ab843ec2f3c451a3268b38291cd964632a8abf6c9c8ec37f5428973106c9dd ;;
-        linux-arm64)  echo 27a1aec1d2095fd4a1a81e1d47cd1f9fd4901bd579ffe50342d15e2e52078d6e8b2dddcf58a4a386438dc7562017778be26c1ba62399f901ae82c7430e2140a3 ;;
-        linux-x64)    echo cf61c2688c45e1055d8add6221d9471a5a5b64bf3bcdb86460f5cb18414596cc4df3cdb6627c9097c94bec32a3c9915ada3211ef2ae5be33c46ebbc996ccaa28 ;;
-        linux-x64-baseline) echo a730f9e420fef69244acb9b12aa8e0c03b8216f5d94ff2181cf3df2859a143fc2693fe201c3a00fddaff5d702c34435af72a5283dbbe1da9e038d77a107e24f3 ;;
-        linux-arm64-musl)   echo fb386cab36bc346e8bae1f3e79efdd14810de748e762a2c88f384016199ff7211304cc0ec4d220c260c67b83bbe4d3a8d4dd2a2ea0e93b9fdd25c1e42f448165 ;;
-        linux-x64-musl)     echo c76e2c000cc22c01842c05fd7122a4ffbccbe8c0938b8ac892a125cdcbea1e8d374be89916b6b2fddf7f1678105b67283f75a1f9a44f62df478be119b7dc857b ;;
+        darwin-arm64) echo 3f4125de5e41dcc7f4e0e07e8d60737aa18f35c6ecc1ba3fce47ea97b331857eefaf88e74671135af57122d4cb5439b817ec528f8df383550ac7810aeaf0217b ;;
+        darwin-x64)   echo a9fc830f38b680ef537fd92db75e1d6e345374f977efa523b145ccc7ec98570756f6ca32378d1bad6a84c9542f24ef43a63c6ec956e5dda9ca731b60b001a6e6 ;;
+        linux-arm64)  echo c8d5a6b174e57f06d05cb5483400b9963faf58e743b6b33706bb73ecff718047ffce6b439994255b94b5b226b90d2e91bef7418ec96c1c3f5d8bf39b6cd01321 ;;
+        linux-x64)    echo 3533025ba69ae112b64e3e01fbcc1ad0688136a4043f6cf6a72886967d85fdcd9ec235479c2e113171614be5225bfba93427509a05ca5aa6071d924fa7e91ca8 ;;
+        linux-arm64-musl)   echo 4b632e5e694f6d0825aaa57f39f99494aa6a46eac45e90d65daa10b2e46316046b627d3c1145cb9c7d58951735cc6e81c28cca44dda648b411315a28d04b2acf ;;
+        linux-x64-musl)     echo 8f99c3bc478ebc2948ca69c8576a48d83b3290d807ca61fac9b0f5d0a91c0d418e595232d67e2ae0173d2188963771afd4292aefafab3f64e808a61c4399d6ed ;;
         *) echo "" ;;
     esac
 }
 
-EXIT_USAGE=2 EXIT_NO_CLI=3 EXIT_AUTH=4 EXIT_UPLOAD=5 EXIT_VERIFY=6 EXIT_DISK=7
+EXIT_USAGE=2 EXIT_NO_CLI=3 EXIT_AUTH=4 EXIT_UPLOAD=5 EXIT_VERIFY=6 EXIT_DISK=7 EXIT_NOTHING=8
 
 BIN="${PROTON_DRIVE_BIN:-proton-drive}"
 if [ -z "${PROTON_BACKUP_LOG:-}" ]; then
@@ -254,6 +257,31 @@ remote_exists() {
     [ "$rc" -eq 0 ] && ! is_auth_error "$out"
 }
 
+# True when the path exists, false when the CLI says it does not. Any other
+# answer stops the run: treating "could not tell" as "not there" would let an
+# upload write into a finished copy.
+remote_present() {
+    local path="$1" out rc=0
+    out="$(cli filesystem info "$path" --json)" || rc=$?
+    is_auth_error "$out" && die "$EXIT_AUTH" "session died while checking $path"
+    [ "$rc" -eq 0 ] && return 0
+    grep -qi 'node not found' <<< "$out" && return 1
+    die "$EXIT_UPLOAD" "cannot tell whether $path exists: $out"
+}
+
+# Download one small remote file into a local directory, or stop the run.
+fetch_remote() {
+    local out rc=0
+    rm -f "$2/$(basename "$1")"
+    out="$(cli filesystem download "$1" "$2" --json)" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    is_auth_error "$out" && die "$EXIT_AUTH" "session died while reading $1"
+    die "$EXIT_UPLOAD" "cannot read $1, so nothing was changed there: $out"
+}
+
+# Value of a key in a tab-separated manifest, marker or pointer file.
+field_of() { awk -F'\t' -v k="$1" '$1==k {print $2; exit}' "$2"; }
+
 # The CLI does not create missing parents on upload (verified on 0.8.0,
 # "Node not found"). Walk the path and create each level. A create that fails
 # is only tolerated when the folder turns out to exist; anything else stops
@@ -331,7 +359,7 @@ cmd_check_cli() {
     case "$arch" in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; esac
     plat="${PROTON_CLI_PLATFORM:-$os-$arch}"
     want="$(pinned_sha512 "$plat")"
-    [ -n "$want" ] || die "$EXIT_NO_CLI" "no pinned hash for platform $plat (set PROTON_CLI_PLATFORM, e.g. linux-x64-baseline)"
+    [ -n "$want" ] || die "$EXIT_NO_CLI" "no pinned hash for platform $plat (set PROTON_CLI_PLATFORM, e.g. linux-x64-musl)"
     have="$(sha512_of "$path")"
     if [ "$have" = "$want" ]; then
         log "CLI ok: $path is Proton Drive CLI $PINNED_CLI_VERSION ($plat)"
@@ -501,28 +529,78 @@ upload_dir_with_split() {
 
 upload_file_as_parts() {
     local file="$1" src="$2" remote="$3" part_mib="$4" retries="$5" staging="$6"
-    local base rel parts_remote size nparts i part_bytes started sha_whole
+    local base rel parent_remote size nparts i part_bytes started sha_whole
     base="$(basename "$file")"
     rel="${file#"$src"/}"
-    parts_remote="$remote/$(basename "$src")"
-    case "$rel" in */*) parts_remote="$parts_remote/$(dirname "$rel")" ;; esac
-    parts_remote="$parts_remote/${base}.parts"
+    parent_remote="$remote/$(basename "$src")"
+    case "$rel" in */*) parent_remote="$parent_remote/$(dirname "$rel")" ;; esac
     part_bytes=$((part_mib * 1048576))
     size="$(size_of "$file")"
     nparts=$(( (size + part_bytes - 1) / part_bytes ))
     started=$(date +%s)
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        log "DRY-RUN $base: $size bytes -> $nparts part(s) of $part_bytes bytes in $parts_remote"
+        log "DRY-RUN $base: $size bytes -> $nparts part(s) of $part_bytes bytes under $parent_remote, unless a finished copy has the same content"
         return 0
     fi
 
-    # A finished file carries a .complete marker; skip without re-hashing.
-    if remote_has "$parts_remote" "${base}.complete"; then
-        log "Skip $base: ${base}.complete already in $parts_remote"
-        jsonl_file "$file" "$parts_remote" "$size" "$nparts" "" 0 skipped
-        return 0
+    # What this content looks like when finished. Compared with what is
+    # already remote, then uploaded first so a restore knows what to expect.
+    local manifest="$staging/${base}.manifest" work="$staging/.remote-state"
+    sha_whole="$(sha256_of "$file")"
+    {
+        printf 'file\t%s\n' "$base"
+        printf 'size\t%s\n' "$size"
+        printf 'part_bytes\t%s\n' "$part_bytes"
+        printf 'parts\t%s\n' "$nparts"
+        printf 'sha256\t%s\n' "$sha_whole"
+        printf 'encryption\t%s\n' "$(age_on && echo age || echo none)"
+        age_on && printf 'age_recipient\t%s\n' "$AGE_RECIPIENT"
+    } > "$manifest"
+
+    # Which copy does the remote call current? No pointer means the plain
+    # <name>.parts folder, which is all that earlier versions wrote.
+    local pointer="${base}.parts.current" current="${base}.parts" has_pointer=0
+    rm -rf "${work:?}"; mkdir -p "$work"
+    if remote_present "$parent_remote/$pointer"; then
+        fetch_remote "$parent_remote/$pointer" "$work"
+        current="$(field_of folder "$work/$pointer")"
+        [ -n "$current" ] || die "$EXIT_UPLOAD" "$parent_remote/$pointer names no folder, so the current copy of $base is unknown"
+        has_pointer=1
     fi
+
+    # Candidate folders: the current one (only to skip), the plain one, and
+    # one named after this manifest. A folder that holds, or may hold, other
+    # content is never written to. All are looked at before uploading, since a
+    # later one may already hold this content.
+    local stem target="" key tried=""
+    key="$(sha256_of "$manifest" | cut -c1-12)"
+    for stem in "${current%.parts}" "$base" "${base}.v-$key"; do
+        [ "$stem" != "$tried" ] || continue
+        tried="$stem"
+        copy_state "$parent_remote/$stem.parts" "$stem" "$manifest" "$work"
+        case "$COPY_STATE" in
+            same)
+                if [ "$stem.parts" = "$current" ]; then
+                    log "Skip $base: $current holds the same content (sha256 $sha_whole)"
+                else
+                    log "$stem.parts already holds this content of $base; making it the current copy"
+                    set_current "$stem.parts"
+                fi
+                rm -rf "${work:?}" "$manifest"
+                jsonl_file "$file" "$parent_remote/$stem.parts" "$size" "$nparts" "$sha_whole" "$(( $(date +%s) - started ))" skipped
+                return 0 ;;
+            free)
+                # A pointer to an unfinished copy is not ours to write into.
+                if [ "$stem" = "$base" ] || [ "$stem" = "${base}.v-$key" ]; then target="${target:-$stem}"; fi ;;
+            other)
+                log "$stem.parts holds different content, or its marker cannot prove what it holds; leaving it as it is" ;;
+        esac
+    done
+    rm -rf "${work:?}"
+    [ -n "$target" ] || die "$EXIT_UPLOAD" "no safe remote folder for $base: ${base}.v-$key.parts exists but does not match its name. Move or trash that folder, then run again."
+    local parts_remote="$parent_remote/$target.parts"
+    [ "$target.parts" = "$current" ] || log "Uploading $base to $target.parts; $current stays the copy to restore until this one is complete"
 
     # Staging needs one part plus slack, or the run dies mid-part.
     local free
@@ -534,29 +612,23 @@ upload_file_as_parts() {
     log "Splitting $base ($size bytes) into $nparts part(s) of $part_bytes bytes; remote folder $parts_remote"
     ensure_remote_folder "$parts_remote"
 
-    # Manifest first, so a restore always knows what complete looks like.
-    sha_whole="$(sha256_of "$file")"
-    local manifest="$staging/${base}.manifest"
-    {
-        printf 'file\t%s\n' "$base"
-        printf 'size\t%s\n' "$size"
-        printf 'part_bytes\t%s\n' "$part_bytes"
-        printf 'parts\t%s\n' "$nparts"
-        printf 'sha256\t%s\n' "$sha_whole"
-        printf 'encryption\t%s\n' "$(age_on && echo age || echo none)"
-        age_on && printf 'age_recipient\t%s\n' "$AGE_RECIPIENT"
-    } > "$manifest"
+    # Names inside the folder follow the folder, so restore-parts and
+    # verify-remote work on it by itself. The manifest goes first.
+    if [ "$target" != "$base" ]; then
+        mv "$manifest" "$staging/$target.manifest"
+        manifest="$staging/$target.manifest"
+    fi
     upload_with_retries "$manifest" "$parts_remote" "$retries" || die "$EXIT_UPLOAD" "manifest upload failed for $base"
     rm -f "$manifest"
 
     # Per-part hashes accumulate here and upload after the last part.
-    local partsums="$staging/${base}.parts.sha256"
+    local partsums="$staging/$target.parts.sha256"
     : > "$partsums"
 
     i=0
     while [ "$i" -lt "$nparts" ]; do
         local partname part
-        partname="$(printf '%s.part-%04d' "$base" "$i")"
+        partname="$(printf '%s.part-%04d' "$target" "$i")"
         part="$staging/$partname"
         log "Extracting part $((i + 1))/$nparts: $partname"
         extract_range_mib "$file" "$part" $((i * part_mib)) "$part_mib"
@@ -579,13 +651,58 @@ upload_file_as_parts() {
     upload_with_retries "$partsums" "$parts_remote" "$retries" || die "$EXIT_UPLOAD" "part checksum upload failed for $base"
     rm -f "$partsums"
 
-    local complete="$staging/${base}.complete"
+    # A file that changed under us gave parts from different moments; calling
+    # that complete would replace a good copy with one that cannot restore.
+    # Hash again: size and time alone can miss a rewrite in place.
+    log "Checking that $base did not change while it was uploading"
+    { [ "$(size_of "$file")" = "$size" ] && [ "$(sha256_of "$file")" = "$sha_whole" ]; } || die "$EXIT_UPLOAD" "$base changed while it was uploading, so this copy is not marked complete. Run again when the file is not in use, or back up a snapshot."
+
+    local complete="$staging/$target.complete"
     printf 'sha256\t%s\ncompleted\t%s\n' "$sha_whole" "$(now_utc)" > "$complete"
     upload_with_retries "$complete" "$parts_remote" "$retries" || die "$EXIT_UPLOAD" ".complete upload failed for $base"
     rm -f "$complete"
+    if [ "$has_pointer" -eq 1 ] || [ "$target.parts" != "$current" ]; then set_current "$target.parts"; fi
 
     jsonl_file "$file" "$parts_remote" "$size" "$nparts" "$sha_whole" "$(( $(date +%s) - started ))" ok
     log "All $nparts part(s) of $base uploaded to $parts_remote"
+}
+
+# Sets COPY_STATE for one remote parts folder, compared with a local manifest:
+#   same   finished, and its manifest and marker both record this content
+#   free   not there, or an unfinished upload of exactly this manifest
+#   other  anything else, including markers from older versions without a sha256
+# Not run in $(...), so a die inside stops the run.
+copy_state() {
+    local folder="$1" stem="$2" want="$3" work="$4"
+    COPY_STATE=free
+    remote_present "$folder" || return 0
+    if ! remote_present "$folder/$stem.manifest"; then
+        if remote_present "$folder/$stem.complete"; then COPY_STATE=other; fi
+        return 0
+    fi
+    fetch_remote "$folder/$stem.manifest" "$work"
+    if ! remote_present "$folder/$stem.complete"; then
+        cmp -s "$want" "$work/$stem.manifest" || COPY_STATE=other
+        return 0
+    fi
+    fetch_remote "$folder/$stem.complete" "$work"
+    COPY_STATE=other
+    # The part size may differ; content and encryption may not.
+    if [ "$(grep -v '^part' "$want")" = "$(grep -v '^part' "$work/$stem.manifest")" ] \
+        && [ "$(field_of sha256 "$work/$stem.complete")" = "$(field_of sha256 "$want")" ]; then
+        COPY_STATE=same
+    fi
+}
+
+# Point <name>.parts.current at a finished folder. One small file replaced in
+# one revision, so the remote always names one complete copy or the other.
+# Uses the variables of upload_file_as_parts.
+set_current() {
+    local folder="$1" file_out="$staging/$pointer"
+    printf 'file\t%s\nfolder\t%s\nsha256\t%s\nupdated\t%s\n' "$base" "$folder" "$sha_whole" "$(now_utc)" > "$file_out"
+    upload_with_retries "$file_out" "$parent_remote" "$retries" || die "$EXIT_UPLOAD" "could not update $pointer; $current is still the copy to restore. Run again to finish."
+    rm -f "$file_out"
+    [ "$folder" = "$current" ] || log "$folder is now the copy of $base to restore. The earlier one, $current, was kept; this script never deletes remote data. To free its space: proton-drive filesystem trash '$parent_remote/$current'"
 }
 
 cmd_verify() {
@@ -641,10 +758,11 @@ cmd_verify() {
 
 # Download every <name>.parts folder's manifest and parts, one part at a
 # time, hash each, and compare. The only true integrity check the service
-# allows, since it exposes SHA1 for dedupe and nothing else.
+# allows, since it exposes SHA1 for dedupe and nothing else. It compares the
+# remote copy with its own recorded sums and never reads the local file.
 cmd_verify_remote() {
     [ $# -eq 1 ] || usage_die "usage: proton-backup.sh verify-remote <remote-parent-path>"
-    local parent="${1%/}" out names failures=0 checked=0
+    local parent="${1%/}" out names failures=0 checked=0 stem file current rc
     require_bin
     require_session
     VERIFY_WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/proton-verify.XXXXXX")"
@@ -654,13 +772,57 @@ cmd_verify_remote() {
     names="$(printf '%s' "$out" | remote_names)"
     local n
     while IFS= read -r n; do
-        case "$n" in *.parts) ;; *) continue ;; esac
+        case "$n" in
+            *.parts.current)
+                current="$(current_folder "$parent" "${n%.parts.current}" "$names")" || { failures=$((failures + 1)); continue; }
+                if ! grep -Fxq -- "$current" <<< "$names"; then
+                    log "  $n names $current, which is not there"
+                    failures=$((failures + 1))
+                fi
+                continue ;;
+            *.parts) ;;
+            *) continue ;;
+        esac
+        # An unfinished copy that is not the current one is a replacement that
+        # died or was overtaken. Nothing restores from it, so it is no failure
+        # as long as the current one is there.
+        stem="${n%.parts}"; file="$stem"
+        [[ "$stem" =~ ^(.+)\.v-[0-9a-f]{12}$ ]] && file="${BASH_REMATCH[1]}"
+        current="$(current_folder "$parent" "$file" "$names")" || { failures=$((failures + 1)); continue; }
+        if [ "$n" != "$current" ] && grep -Fxq -- "$current" <<< "$names"; then
+            # In a subshell, so one unreadable folder counts as a failure and
+            # the rest are still checked.
+            rc=0; (remote_present "$parent/$n/$stem.complete") || rc=$?
+            if [ "$rc" -eq 1 ]; then
+                log "verify-remote: $parent/$n is an unfinished upload, not checked; the copy to restore is $current"
+                continue
+            elif [ "$rc" -eq "$EXIT_AUTH" ]; then
+                exit "$EXIT_AUTH"
+            elif [ "$rc" -ne 0 ]; then
+                failures=$((failures + 1))
+                continue
+            fi
+        fi
         checked=$((checked + 1))
         verify_one_parts_folder "$parent/$n" || failures=$((failures + 1))
     done <<< "$names"
     log "verify-remote: $checked parts folder(s) checked, $failures failed"
-    [ "$checked" -gt 0 ] || log "note: plain files are not verifiable without a manifest; only *.parts folders were checked"
+    log "note: this compares the remote copy with its own recorded checksums. It does not read your local files, so it cannot tell whether the backup is up to date."
     [ "$failures" -eq 0 ] || exit "$EXIT_VERIFY"
+    [ "$checked" -gt 0 ] || die "$EXIT_NOTHING" "NOTHING CHECKED: no finished .parts folder directly in $parent. Only split files can be checked; plain files have no manifest."
+}
+
+# Name of the parts folder to restore for a file, given the names next to it.
+current_folder() {
+    local parent="$1" file="$2" names="$3" pointer="$2.parts.current"
+    if ! grep -Fxq -- "$pointer" <<< "$names"; then
+        printf '%s.parts' "$file"
+        return 0
+    fi
+    rm -f "$VERIFY_WORKDIR/$pointer"
+    cli filesystem download "$parent/$pointer" "$VERIFY_WORKDIR" --json >/dev/null \
+        || { log "  cannot read $pointer"; return 1; }
+    field_of folder "$VERIFY_WORKDIR/$pointer"
 }
 
 # Names from a list --json blob, one per line.
@@ -729,15 +891,16 @@ verify_one_parts_folder() {
 # against <name>.parts.sha256, decrypts with age when the manifest says so,
 # joins in order, and checks the whole against the manifest's sha256.
 cmd_restore_parts() {
-    local positional=()
+    local positional=() older=0
     while [ $# -gt 0 ]; do
         case "$1" in
+            --older-copy) older=1; shift ;;
             --age-identity) AGE_IDENTITY="${2:-}"; shift 2 ;;
             -*) usage_die "unknown option $1" ;;
             *) positional+=("$1"); shift ;;
         esac
     done
-    [ "${#positional[@]}" -eq 2 ] || usage_die "usage: proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE]"
+    [ "${#positional[@]}" -eq 2 ] || usage_die "usage: proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE] [--older-copy]"
     local dir="${positional[0]%/}" out="${positional[1]}" base manifest sums enc expected got line partname
     [ -d "$dir" ] || usage_die "not a directory: $dir"
     base="$(basename "$dir")"; base="${base%.parts}"
@@ -745,11 +908,29 @@ cmd_restore_parts() {
     [ -f "$manifest" ] || die "$EXIT_VERIFY" "missing $manifest"
     [ -f "$sums" ] || die "$EXIT_VERIFY" "missing $sums"
     [ -f "$dir/$base.complete" ] || log "warning: no $base.complete in $dir, the upload may not have finished"
+    # An older copy restores without any error, so say when this may be one.
+    local pointer current
+    pointer="$(field_of file "$manifest").parts.current"
+    if [ -f "$(dirname "$dir")/$pointer" ]; then
+        current="$(field_of folder "$(dirname "$dir")/$pointer")"
+        if [ "$current" != "$base.parts" ] && [ "$older" -eq 0 ]; then
+            die "$EXIT_VERIFY" "$base.parts is not the current copy: $pointer names ${current:-no folder}. Download and restore that folder, or pass --older-copy to restore this one."
+        fi
+    else
+        log "note: this may be an older version. Check $pointer beside this folder on the remote: it names the current one. If there is no such file, this is the only version."
+    fi
     enc="$(awk -F'\t' '$1=="encryption"{print $2}' "$manifest")"
     if [ "$enc" = age ]; then
         require_age
         [ -n "$AGE_IDENTITY" ] || die "$EXIT_USAGE" "manifest says encryption=age; pass --age-identity FILE"
     fi
+    # Build beside the target and move into place only when the whole checks
+    # out, so a damaged download never costs an existing file.
+    [ ! -e "$out" ] || [ -f "$out" ] || usage_die "not a regular file: $out"
+    local final="$out"
+    RESTORE_TMP="$out.partial.$$"
+    trap 'rm -f "$RESTORE_TMP"' EXIT
+    out="$RESTORE_TMP"
     : > "$out"
     while IFS= read -r line; do
         expected="${line%%  *}"; partname="${line##*  }"
@@ -766,11 +947,12 @@ cmd_restore_parts() {
     expected="$(awk -F'\t' '$1=="sha256"{print $2}' "$manifest")"
     got="$(sha256_of "$out")"
     [ "$got" = "$expected" ] || die "$EXIT_VERIFY" "restored file sha256 $got does not match manifest $expected"
-    log "restored $out ($(size_of "$out") bytes), sha256 matches the manifest"
+    mv -f "$out" "$final"
+    log "restored $final ($(size_of "$final") bytes), sha256 matches the manifest"
 }
 
 usage() {
-    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'
     exit "$EXIT_USAGE"
 }
 
