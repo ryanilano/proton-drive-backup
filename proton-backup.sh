@@ -12,7 +12,7 @@
 #                    [--age-recipient age1...]
 #   proton-backup.sh verify <local-file> <remote-parent-path> [--age-recipient R --age-identity FILE]
 #   proton-backup.sh verify-remote <remote-parent-path>
-#   proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE]
+#   proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE] [--older-copy]
 #   proton-backup.sh last [N]                 show the last N run summaries (default 10)
 #
 # Zero trust: with --age-recipient (or PROTON_BACKUP_AGE_RECIPIENT) every file
@@ -884,15 +884,16 @@ verify_one_parts_folder() {
 # against <name>.parts.sha256, decrypts with age when the manifest says so,
 # joins in order, and checks the whole against the manifest's sha256.
 cmd_restore_parts() {
-    local positional=()
+    local positional=() older=0
     while [ $# -gt 0 ]; do
         case "$1" in
+            --older-copy) older=1; shift ;;
             --age-identity) AGE_IDENTITY="${2:-}"; shift 2 ;;
             -*) usage_die "unknown option $1" ;;
             *) positional+=("$1"); shift ;;
         esac
     done
-    [ "${#positional[@]}" -eq 2 ] || usage_die "usage: proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE]"
+    [ "${#positional[@]}" -eq 2 ] || usage_die "usage: proton-backup.sh restore-parts <downloaded-parts-dir> <out-file> [--age-identity FILE] [--older-copy]"
     local dir="${positional[0]%/}" out="${positional[1]}" base manifest sums enc expected got line partname
     [ -d "$dir" ] || usage_die "not a directory: $dir"
     base="$(basename "$dir")"; base="${base%.parts}"
@@ -900,6 +901,17 @@ cmd_restore_parts() {
     [ -f "$manifest" ] || die "$EXIT_VERIFY" "missing $manifest"
     [ -f "$sums" ] || die "$EXIT_VERIFY" "missing $sums"
     [ -f "$dir/$base.complete" ] || log "warning: no $base.complete in $dir, the upload may not have finished"
+    # An older copy restores without any error, so say when this may be one.
+    local pointer current
+    pointer="$(field_of file "$manifest").parts.current"
+    if [ -f "$(dirname "$dir")/$pointer" ]; then
+        current="$(field_of folder "$(dirname "$dir")/$pointer")"
+        if [ "$current" != "$base.parts" ] && [ "$older" -eq 0 ]; then
+            die "$EXIT_VERIFY" "$base.parts is not the current copy: $pointer names ${current:-no folder}. Download and restore that folder, or pass --older-copy to restore this one."
+        fi
+    else
+        log "note: this may be an older version. Check $pointer beside this folder on the remote: it names the current one. If there is no such file, this is the only version."
+    fi
     enc="$(awk -F'\t' '$1=="encryption"{print $2}' "$manifest")"
     if [ "$enc" = age ]; then
         require_age
@@ -930,7 +942,6 @@ cmd_restore_parts() {
     [ "$got" = "$expected" ] || die "$EXIT_VERIFY" "restored file sha256 $got does not match manifest $expected"
     mv -f "$out" "$final"
     log "restored $final ($(size_of "$final") bytes), sha256 matches the manifest"
-    log "note: this copy was completed $(field_of completed "$dir/$base.complete" 2>/dev/null || true). If $(field_of file "$manifest").parts.current exists next to the remote folder, it names the newest copy; this was $base.parts."
 }
 
 usage() {

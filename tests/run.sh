@@ -167,13 +167,19 @@ new_content() { head -c $((3*1048576+5)) /dev/urandom > "$W/big/vm.img"; }
 C="$FAKE_REMOTE/my-files/c/big"
 # Restores whatever the remote says is current and compares it with $1.
 current_dir() { local d=vm.img.parts; [ -f "$C/vm.img.parts.current" ] && d="$(sed -n 's/^folder	//p' "$C/vm.img.parts.current")"; printf '%s/%s' "$C" "$d"; }
-restores_as() { rm -f "$W/r.img"; "$SCRIPT" restore-parts "$1" "$W/r.img" >/dev/null 2>&1; cmp -s "$2" "$W/r.img"; echo $?; }
+restores_as() { rm -f "$W/r.img"; "$SCRIPT" restore-parts "$1" "$W/r.img" ${3:-} >/dev/null 2>&1; cmp -s "$2" "$W/r.img"; echo $?; }
 reset_remote; mkdir -p "$W/big"
 new_content; cp "$W/big/vm.img" "$W/A"; up >/dev/null; check "first upload exits 0" 0 $?
 new_content; cp "$W/big/vm.img" "$W/B"; out="$(up)"; check "re-run with changed content exits 0" 0 $?
 check "changed content is uploaded, not skipped" 0 "$(printf '%s' "$out" | grep -c '1 skipped' || true)"
 check "the current copy restores the new content" 0 "$(restores_as "$(current_dir)" "$W/B")"
-check "the earlier copy still restores the old content" 0 "$(restores_as "$C/vm.img.parts" "$W/A")"
+out="$("$SCRIPT" restore-parts "$C/vm.img.parts" "$W/old.img" 2>&1)"; check "restore-parts refuses a copy the pointer does not name, exits 6" 6 $?
+check "the refusal names the current folder" 1 "$(printf '%s' "$out" | grep -c "$(basename "$(current_dir)")")"
+check "the refusal writes no file" 0 "$([ -e "$W/old.img" ] && echo 1 || echo 0)"
+check "--older-copy restores the old content" 0 "$(restores_as "$C/vm.img.parts" "$W/A" --older-copy)"
+mkdir -p "$W/alone"; cp -R "$C/vm.img.parts" "$W/alone/"
+out="$("$SCRIPT" restore-parts "$W/alone/vm.img.parts" "$W/alone.img" 2>&1)"; check "restore-parts without the pointer file exits 0" 0 $?
+check "and says once that it may be older, naming the file to check" 1 "$(printf '%s' "$out" | grep -c 'may be an older version.*vm.img.parts.current')"
 : > "$FAKE_CALLS"; up >/dev/null; check "unchanged content is skipped (no part uploads)" 0 "$(grep -c 'upload.*part-' "$FAKE_CALLS" || true)"
 
 new_content; cp "$W/big/vm.img" "$W/C"

@@ -130,6 +130,7 @@ re-login only when it expires or after `proton-drive auth logout`.
 ./proton-backup.sh last
 
 # Rebuild a split file from a downloaded <name>.parts folder (decrypts if needed).
+# See "Restore a split file" for which folder to download.
 ./proton-backup.sh restore-parts ./restore/big.img.parts ./big.img --age-identity ~/.config/age/backup.txt
 
 # Integrity check of what is already remote: download each split file's
@@ -151,7 +152,7 @@ Remote paths use the CLI's path syntax; personal storage is rooted at
 | 3 | CLI missing or wrong hash | not on PATH, or not the pinned 0.9.0 build |
 | 4 | session dead | `You need to login first`; run `login` again |
 | 5 | upload failed after retries | network, quota, remote folder could not be created or read, a split file changed while uploading |
-| 6 | verify mismatch | a downloaded copy differs, or a `.complete` marker is missing |
+| 6 | verify mismatch | a downloaded copy differs, a `.complete` marker is missing, or `restore-parts` was given a folder that is not the current copy |
 | 7 | staging disk full | less than one part plus 64 MiB free in `--staging` |
 | 8 | nothing checked | `verify-remote` found no finished `.parts` folder directly in that path |
 
@@ -298,7 +299,7 @@ to finish.
 
 ### Restore a split file
 
-First see which folder is current:
+First get the pointer file, which names the current folder:
 
 ```bash
 proton-drive filesystem download /my-files/backups/exports/exports/big.img.parts.current ./restore
@@ -312,6 +313,11 @@ use `folder=big.img.parts`. Then:
 proton-drive filesystem download "/my-files/backups/exports/exports/$folder" ./restore
 proton-backup.sh restore-parts "./restore/$folder" ./big.img
 ```
+
+Keep the pointer file beside the folder: `restore-parts` then refuses, with
+exit 6, a folder it does not name. To get an earlier version back on purpose,
+add `--older-copy`. If only the folder was downloaded, `restore-parts` still
+works, but says that it may be an older version.
 
 `restore-parts` writes to a temporary file beside the target and moves it into
 place only after every checksum matches, so a damaged download never replaces a
